@@ -1,0 +1,879 @@
+import React, { useEffect, useMemo, useState } from "react";
+import { motion } from "framer-motion";
+import {
+  CalendarDays,
+  ChevronLeft,
+  ChevronRight,
+  Clock3,
+  Bell,
+  Plus,
+  Search,
+  Trash2,
+  Pencil,
+  Check,
+  X,
+  LogIn,
+  LogOut,
+  User,
+  ShieldCheck,
+  ListTodo,
+} from "lucide-react";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
+import { Badge } from "@/components/ui/badge";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Switch } from "@/components/ui/switch";
+import { Label } from "@/components/ui/label";
+
+const STORAGE_KEY = "agenda_obra_events_v3";
+const USER_KEY = "agenda_obra_user_v1";
+const SETTINGS_KEY = "agenda_obra_settings_v1";
+
+const monthNames = [
+  "Janeiro",
+  "Fevereiro",
+  "Março",
+  "Abril",
+  "Maio",
+  "Junho",
+  "Julho",
+  "Agosto",
+  "Setembro",
+  "Outubro",
+  "Novembro",
+  "Dezembro",
+];
+
+const weekDays = ["Dom", "Seg", "Ter", "Qua", "Qui", "Sex", "Sáb"];
+
+function emptyForm(date = "") {
+  return {
+    title: "",
+    date,
+    time: "",
+    category: "",
+    description: "",
+    status: "pendente",
+    notify: true,
+    project: "Obra principal",
+    responsible: "",
+    priority: "media",
+    location: "",
+    team: "",
+  };
+}
+
+function formatDate(dateStr) {
+  if (!dateStr) return "Sem data";
+  const [year, month, day] = dateStr.split("-");
+  return `${day}/${month}/${year}`;
+}
+
+function sortEvents(events) {
+  return [...events].sort((a, b) => {
+    const aKey = `${a.date || "9999-99-99"} ${a.time || "99:99"}`;
+    const bKey = `${b.date || "9999-99-99"} ${b.time || "99:99"}`;
+    return aKey.localeCompare(bKey);
+  });
+}
+
+function statusLabel(status) {
+  if (status === "em_andamento") return "Em andamento";
+  if (status === "concluida") return "Concluída";
+  if (status === "atrasada") return "Atrasada";
+  return "Pendente";
+}
+
+function priorityLabel(priority) {
+  if (priority === "alta") return "Alta";
+  if (priority === "baixa") return "Baixa";
+  return "Média";
+}
+
+function getMonthGrid(year, month) {
+  const firstDay = new Date(year, month, 1);
+  const startWeekday = firstDay.getDay();
+  const daysInMonth = new Date(year, month + 1, 0).getDate();
+  const cells = [];
+
+  for (let i = 0; i < startWeekday; i += 1) {
+    cells.push(null);
+  }
+
+  for (let day = 1; day <= daysInMonth; day += 1) {
+    cells.push(new Date(year, month, day));
+  }
+
+  while (cells.length % 7 !== 0) {
+    cells.push(null);
+  }
+
+  return cells;
+}
+
+function getTodayLocalDate() {
+  const now = new Date();
+  const year = now.getFullYear();
+  const month = `${now.getMonth() + 1}`.padStart(2, "0");
+  const day = `${now.getDate()}`.padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
+
+function isSameDate(dateA, dateB) {
+  return dateA && dateB && dateA === dateB;
+}
+
+function buildReminderKey(event) {
+  return `${event.id}_${event.date}_${event.time || "00:00"}`;
+}
+
+export default function AgendaProApp() {
+  const today = getTodayLocalDate();
+  const now = new Date();
+
+  const [user, setUser] = useState(null);
+  const [authForm, setAuthForm] = useState({ name: "", email: "", password: "" });
+  const [events, setEvents] = useState([]);
+  const [form, setForm] = useState(emptyForm(today));
+  const [search, setSearch] = useState("");
+  const [selectedDate, setSelectedDate] = useState("");
+  const [editingId, setEditingId] = useState(null);
+  const [activeTab, setActiveTab] = useState("agenda");
+  const [calendarDate, setCalendarDate] = useState(new Date(now.getFullYear(), now.getMonth(), 1));
+  const [settings, setSettings] = useState({
+    notificationsEnabled: false,
+    showCompleted: true,
+  });
+  const [projectFilter, setProjectFilter] = useState("todos");
+  const [sentReminders, setSentReminders] = useState({});
+
+  useEffect(() => {
+    const savedUser = localStorage.getItem(USER_KEY);
+    const savedEvents = localStorage.getItem(STORAGE_KEY);
+    const savedSettings = localStorage.getItem(SETTINGS_KEY);
+    const savedReminders = localStorage.getItem("agenda_obra_sent_reminders_v1");
+
+    if (savedUser) {
+      try {
+        setUser(JSON.parse(savedUser));
+      } catch {}
+    }
+
+    if (savedEvents) {
+      try {
+        setEvents(sortEvents(JSON.parse(savedEvents)));
+      } catch {}
+    }
+
+    if (savedSettings) {
+      try {
+        setSettings(JSON.parse(savedSettings));
+      } catch {}
+    }
+
+    if (savedReminders) {
+      try {
+        setSentReminders(JSON.parse(savedReminders));
+      } catch {}
+    }
+  }, []);
+
+  useEffect(() => {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(events));
+  }, [events]);
+
+  useEffect(() => {
+    localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+  }, [settings]);
+
+  useEffect(() => {
+    localStorage.setItem("agenda_obra_sent_reminders_v1", JSON.stringify(sentReminders));
+  }, [sentReminders]);
+
+  useEffect(() => {
+    if (!settings.notificationsEnabled || typeof window === "undefined" || !("Notification" in window)) {
+      return;
+    }
+
+    const interval = setInterval(() => {
+      const current = new Date();
+
+      events.forEach((event) => {
+        if (!event.notify || !event.date || event.status === "concluida") return;
+
+        const eventDate = new Date(`${event.date}T${event.time || "09:00"}:00`);
+        const diffMs = eventDate.getTime() - current.getTime();
+        const diffMinutes = Math.floor(diffMs / 60000);
+        const reminderKey = buildReminderKey(event);
+
+        if (diffMinutes <= 15 && diffMinutes >= 0 && !sentReminders[reminderKey]) {
+          if (Notification.permission === "granted") {
+            new Notification(`Lembrete: ${event.title}`, {
+              body: `${formatDate(event.date)}${event.time ? ` às ${event.time}` : ""}`,
+            });
+          }
+
+          setSentReminders((prev) => ({ ...prev, [reminderKey]: true }));
+        }
+      });
+    }, 30000);
+
+    return () => clearInterval(interval);
+  }, [events, sentReminders, settings.notificationsEnabled]);
+
+  const filteredEvents = useMemo(() => {
+    return sortEvents(
+      events.filter((event) => {
+        const haystack = [event.title, event.category, event.description, statusLabel(event.status), event.project, event.responsible, event.team, event.location]
+          .join(" ")
+          .toLowerCase();
+        const matchesSearch = haystack.includes(search.toLowerCase());
+        const matchesDate = selectedDate ? event.date === selectedDate : true;
+        const matchesCompleted = settings.showCompleted ? true : event.status !== "concluida";
+        const matchesProject = projectFilter === "todos" ? true : event.project === projectFilter;
+        return matchesSearch && matchesDate && matchesCompleted && matchesProject;
+      })
+    );
+  }, [events, search, selectedDate, settings.showCompleted]);
+
+  const stats = useMemo(() => {
+    const total = events.length;
+    const todayCount = events.filter((e) => e.date === today).length;
+    const upcoming = events.filter((e) => e.date && e.date > today && e.status !== "concluida").length;
+    const done = events.filter((e) => e.status === "concluida").length;
+    const delayed = events.filter((e) => e.date && e.date < today && e.status !== "concluida").length;
+    return { total, today: todayCount, upcoming, done, delayed };
+  }, [events, today]);
+
+  const uniqueProjects = useMemo(() => {
+    const values = [...new Set(events.map((event) => event.project).filter(Boolean))];
+    return values;
+  }, [events]);
+
+  const grouped = useMemo(() => {
+    return filteredEvents.reduce((acc, event) => {
+      const key = event.date || "Sem data definida";
+      if (!acc[key]) acc[key] = [];
+      acc[key].push(event);
+      return acc;
+    }, {});
+  }, [filteredEvents]);
+
+  const monthGrid = useMemo(() => {
+    return getMonthGrid(calendarDate.getFullYear(), calendarDate.getMonth());
+  }, [calendarDate]);
+
+  const eventsByDate = useMemo(() => {
+    return events.reduce((acc, event) => {
+      if (!event.date) return acc;
+      if (!acc[event.date]) acc[event.date] = [];
+      acc[event.date].push(event);
+      return acc;
+    }, {});
+  }, [events]);
+
+  function handleLogin(e) {
+    e.preventDefault();
+    if (!authForm.name.trim() || !authForm.email.trim() || !authForm.password.trim()) return;
+
+    const sessionUser = {
+      name: authForm.name.trim(),
+      email: authForm.email.trim(),
+      role: "Administrador",
+      loggedAt: new Date().toISOString(),
+    };
+
+    setUser(sessionUser);
+    localStorage.setItem(USER_KEY, JSON.stringify(sessionUser));
+  }
+
+  function handleLogout() {
+    setUser(null);
+    localStorage.removeItem(USER_KEY);
+  }
+
+  async function enableNotifications(nextValue) {
+    if (typeof window === "undefined" || !("Notification" in window)) {
+      alert("Este navegador não suporta notificações.");
+      return;
+    }
+
+    if (nextValue) {
+      const permission = await Notification.requestPermission();
+      if (permission !== "granted") {
+        setSettings((prev) => ({ ...prev, notificationsEnabled: false }));
+        return;
+      }
+    }
+
+    setSettings((prev) => ({ ...prev, notificationsEnabled: nextValue }));
+  }
+
+  function handleChange(field, value) {
+    setForm((prev) => ({ ...prev, [field]: value }));
+  }
+
+  function resetForm(date = selectedDate || today) {
+    setForm(emptyForm(date));
+    setEditingId(null);
+  }
+
+  function handleSubmit(e) {
+    e.preventDefault();
+    if (!form.title.trim()) return;
+
+    const payload = {
+      ...form,
+      title: form.title.trim(),
+      category: form.category.trim(),
+      description: form.description.trim(),
+      project: form.project.trim(),
+      responsible: form.responsible.trim(),
+      location: form.location.trim(),
+      team: form.team.trim(),
+    };
+
+    if (editingId) {
+      setEvents((prev) =>
+        sortEvents(prev.map((item) => (item.id === editingId ? { ...item, ...payload } : item)))
+      );
+      resetForm();
+      return;
+    }
+
+    const newEvent = {
+      id: crypto.randomUUID(),
+      ...payload,
+      createdAt: new Date().toISOString(),
+      createdBy: user?.email || "local",
+    };
+
+    setEvents((prev) => sortEvents([...prev, newEvent]));
+    resetForm();
+  }
+
+  function handleEdit(event) {
+    setForm({
+      title: event.title,
+      date: event.date,
+      time: event.time,
+      category: event.category,
+      description: event.description,
+      status: event.status || "pendente",
+      notify: event.notify ?? true,
+      project: event.project || "Obra principal",
+      responsible: event.responsible || "",
+      priority: event.priority || "media",
+      location: event.location || "",
+      team: event.team || "",
+    });
+    setEditingId(event.id);
+    setActiveTab("agenda");
+  }
+
+  function handleDelete(id) {
+    setEvents((prev) => prev.filter((item) => item.id !== id));
+    if (editingId === id) resetForm();
+  }
+
+  function updateStatus(id, status) {
+    setEvents((prev) =>
+      sortEvents(
+        prev.map((item) => (item.id === id ? { ...item, status } : item))
+      )
+    );
+  }
+
+  function openDateOnCalendar(dateString) {
+    if (!dateString) return;
+    const [year, month] = dateString.split("-");
+    setCalendarDate(new Date(Number(year), Number(month) - 1, 1));
+    setSelectedDate(dateString);
+    setForm((prev) => ({ ...prev, date: dateString }));
+    setActiveTab("calendario");
+  }
+
+  if (!user) {
+    return (
+      <div className="min-h-screen bg-slate-100 p-4 md:p-8">
+        <div className="mx-auto grid min-h-[85vh] max-w-6xl items-center gap-6 lg:grid-cols-2">
+          <motion.div initial={{ opacity: 0, x: -20 }} animate={{ opacity: 1, x: 0 }}>
+            <div className="space-y-4">
+              <Badge className="rounded-full px-4 py-1 text-sm">Agenda Profissional de Obra</Badge>
+              <h1 className="text-4xl font-bold tracking-tight text-slate-900 md:text-5xl">
+                Organize compromissos, tarefas e lembretes com mais controle.
+              </h1>
+              <p className="max-w-xl text-base leading-7 text-slate-600">
+                Uma agenda moderna para gestão de obra, com calendário mensal, responsáveis, prioridades, acompanhamento de frentes, lembretes locais e autenticação simples.
+              </p>
+              <div className="grid gap-3 sm:grid-cols-3">
+                <Card className="rounded-2xl shadow-sm"><CardContent className="p-4 text-sm text-slate-600"><ShieldCheck className="mb-2 h-5 w-5" />Login local</CardContent></Card>
+                <Card className="rounded-2xl shadow-sm"><CardContent className="p-4 text-sm text-slate-600"><Bell className="mb-2 h-5 w-5" />Notificações</CardContent></Card>
+                <Card className="rounded-2xl shadow-sm"><CardContent className="p-4 text-sm text-slate-600"><ListTodo className="mb-2 h-5 w-5" />Status das tarefas</CardContent></Card>
+              </div>
+            </div>
+          </motion.div>
+
+          <motion.div initial={{ opacity: 0, x: 20 }} animate={{ opacity: 1, x: 0 }}>
+            <Card className="rounded-3xl border-0 shadow-xl">
+              <CardHeader>
+                <CardTitle className="flex items-center gap-2 text-2xl">
+                  <LogIn className="h-5 w-5" /> Entrar
+                </CardTitle>
+              </CardHeader>
+              <CardContent>
+                <form onSubmit={handleLogin} className="space-y-4">
+                  <div className="space-y-2">
+                    <Label>Nome</Label>
+                    <Input
+                      placeholder="Seu nome"
+                      value={authForm.name}
+                      onChange={(e) => setAuthForm((prev) => ({ ...prev, name: e.target.value }))}
+                    />
+                  </div>
+                  <div className="space-y-2">
+                    <Label>E-mail</Label>
+                    <Input
+                      type="email"
+                      placeholder="voce@empresa.com"
+                      value={authForm.email}
+                      onChange={(e) => setAuthForm((prev) => ({ ...prev, email: e.target.value }))}
+                    />
+                  </div>
+                  <div className="space-y-2">
+                    <Label>Senha</Label>
+                    <Input
+                      type="password"
+                      placeholder="••••••••"
+                      value={authForm.password}
+                      onChange={(e) => setAuthForm((prev) => ({ ...prev, password: e.target.value }))}
+                    />
+                  </div>
+                  <Button type="submit" className="w-full rounded-2xl">
+                    <LogIn className="mr-2 h-4 w-4" /> Acessar agenda
+                  </Button>
+                </form>
+              </CardContent>
+            </Card>
+          </motion.div>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="min-h-screen bg-slate-50 p-4 md:p-8">
+      <div className="mx-auto max-w-7xl space-y-6">
+        <motion.div
+          initial={{ opacity: 0, y: 12 }}
+          animate={{ opacity: 1, y: 0 }}
+          className="flex flex-col gap-4 xl:flex-row xl:items-end xl:justify-between"
+        >
+          <div>
+            <div className="mb-2 flex flex-wrap items-center gap-2">
+              <Badge className="rounded-full px-3 py-1">Painel profissional</Badge>
+              <Badge variant="secondary" className="rounded-full px-3 py-1">{user.role}</Badge>
+            </div>
+            <h1 className="text-3xl font-bold tracking-tight text-slate-900">Painel de Planejamento de Obra</h1>
+            <p className="text-slate-600">
+              Bem-vindo, {user.name}. Gerencie programação de obra, frentes de serviço, equipes, responsáveis e notificações em uma interface centralizada.
+            </p>
+          </div>
+
+          <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap xl:justify-end">
+            <Card className="rounded-2xl shadow-sm"><CardContent className="p-4"><p className="text-sm text-slate-500">Total</p><p className="text-2xl font-semibold">{stats.total}</p></CardContent></Card>
+            <Card className="rounded-2xl shadow-sm"><CardContent className="p-4"><p className="text-sm text-slate-500">Hoje</p><p className="text-2xl font-semibold">{stats.today}</p></CardContent></Card>
+            <Card className="rounded-2xl shadow-sm"><CardContent className="p-4"><p className="text-sm text-slate-500">Próximos</p><p className="text-2xl font-semibold">{stats.upcoming}</p></CardContent></Card>
+            <Card className="rounded-2xl shadow-sm"><CardContent className="p-4"><p className="text-sm text-slate-500">Concluídas</p><p className="text-2xl font-semibold">{stats.done}</p></CardContent></Card>
+            <Card className="rounded-2xl shadow-sm"><CardContent className="p-4"><p className="text-sm text-slate-500">Atrasadas</p><p className="text-2xl font-semibold">{stats.delayed}</p></CardContent></Card>
+          </div>
+        </motion.div>
+
+        <div className="grid gap-6 xl:grid-cols-[380px_1fr]">
+          <motion.div initial={{ opacity: 0, x: -12 }} animate={{ opacity: 1, x: 0 }} className="space-y-6">
+            <Card className="rounded-2xl shadow-sm">
+              <CardHeader>
+                <CardTitle>{editingId ? "Editar item" : "Novo item"}</CardTitle>
+              </CardHeader>
+              <CardContent>
+                <form onSubmit={handleSubmit} className="space-y-4">
+                  <div className="space-y-2">
+                    <Label>Título</Label>
+                    <Input
+                      placeholder="Ex.: Reunião com fornecedor"
+                      value={form.title}
+                      onChange={(e) => handleChange("title", e.target.value)}
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-3">
+                    <div className="space-y-2">
+                      <Label>Data</Label>
+                      <Input type="date" value={form.date} onChange={(e) => handleChange("date", e.target.value)} />
+                    </div>
+                    <div className="space-y-2">
+                      <Label>Horário</Label>
+                      <Input type="time" value={form.time} onChange={(e) => handleChange("time", e.target.value)} />
+                    </div>
+                  </div>
+
+                  <div className="space-y-2">
+                    <Label>Categoria</Label>
+                    <Input
+                      placeholder="Ex.: Concretagem, Hidráulica, Elétrica"
+                      value={form.category}
+                      onChange={(e) => handleChange("category", e.target.value)}
+                    />
+                  </div>
+
+                  <div className="space-y-2">
+                    <Label>Obra / Projeto</Label>
+                    <Input
+                      placeholder="Ex.: Reforma galpão A"
+                      value={form.project}
+                      onChange={(e) => handleChange("project", e.target.value)}
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-3">
+                    <div className="space-y-2">
+                      <Label>Responsável</Label>
+                      <Input
+                        placeholder="Ex.: Encarregado João"
+                        value={form.responsible}
+                        onChange={(e) => handleChange("responsible", e.target.value)}
+                      />
+                    </div>
+                    <div className="space-y-2">
+                      <Label>Prioridade</Label>
+                      <Select value={form.priority} onValueChange={(value) => handleChange("priority", value)}>
+                        <SelectTrigger className="rounded-xl">
+                          <SelectValue placeholder="Selecione" />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="alta">Alta</SelectItem>
+                          <SelectItem value="media">Média</SelectItem>
+                          <SelectItem value="baixa">Baixa</SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-3">
+                    <div className="space-y-2">
+                      <Label>Local / Frente</Label>
+                      <Input
+                        placeholder="Ex.: Bloco B - Pav. térreo"
+                        value={form.location}
+                        onChange={(e) => handleChange("location", e.target.value)}
+                      />
+                    </div>
+                    <div className="space-y-2">
+                      <Label>Equipe</Label>
+                      <Input
+                        placeholder="Ex.: Equipe civil 01"
+                        value={form.team}
+                        onChange={(e) => handleChange("team", e.target.value)}
+                      />
+                    </div>
+                  </div>
+
+                  <div className="space-y-2">
+                    <Label>Status</Label>
+                    <Select value={form.status} onValueChange={(value) => handleChange("status", value)}>
+                      <SelectTrigger className="rounded-xl">
+                        <SelectValue placeholder="Selecione o status" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="pendente">Pendente</SelectItem>
+                        <SelectItem value="em_andamento">Em andamento</SelectItem>
+                        <SelectItem value="concluida">Concluída</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+
+                  <div className="space-y-2">
+                    <Label>Descrição</Label>
+                    <Textarea
+                      placeholder="Detalhes, observações e informações complementares"
+                      value={form.description}
+                      onChange={(e) => handleChange("description", e.target.value)}
+                      className="min-h-[110px]"
+                    />
+                  </div>
+
+                  <div className="flex items-center justify-between rounded-2xl border p-3">
+                    <div>
+                      <p className="text-sm font-medium text-slate-900">Lembrete do item</p>
+                      <p className="text-xs text-slate-500">Usa notificação local do navegador quando ativado.</p>
+                    </div>
+                    <Switch checked={form.notify} onCheckedChange={(value) => handleChange("notify", value)} />
+                  </div>
+
+                  <div className="flex gap-2">
+                    <Button type="submit" className="w-full rounded-xl">
+                      {editingId ? <><Check className="mr-2 h-4 w-4" />Salvar</> : <><Plus className="mr-2 h-4 w-4" />Adicionar</>}
+                    </Button>
+                    <Button type="button" variant="outline" className="rounded-xl" onClick={() => resetForm()}>
+                      <X className="mr-2 h-4 w-4" /> Limpar
+                    </Button>
+                  </div>
+                </form>
+              </CardContent>
+            </Card>
+
+            <Card className="rounded-2xl shadow-sm">
+              <CardHeader>
+                <CardTitle className="flex items-center gap-2"><Bell className="h-4 w-4" /> Preferências</CardTitle>
+              </CardHeader>
+              <CardContent className="space-y-4">
+                <div className="flex items-center justify-between rounded-2xl border p-3">
+                  <div>
+                    <p className="text-sm font-medium">Notificações</p>
+                    <p className="text-xs text-slate-500">Aviso local até 15 minutos antes da atividade.</p>
+                  </div>
+                  <Switch checked={settings.notificationsEnabled} onCheckedChange={enableNotifications} />
+                </div>
+
+                <div className="flex items-center justify-between rounded-2xl border p-3">
+                  <div>
+                    <p className="text-sm font-medium">Mostrar concluídas</p>
+                    <p className="text-xs text-slate-500">Exibe tarefas já finalizadas nas listas.</p>
+                  </div>
+                  <Switch
+                    checked={settings.showCompleted}
+                    onCheckedChange={(value) => setSettings((prev) => ({ ...prev, showCompleted: value }))}
+                  />
+                </div>
+
+                <div className="rounded-2xl border p-3 text-sm text-slate-600">
+                  <p className="font-medium text-slate-900">Usuário logado</p>
+                  <div className="mt-2 flex items-center gap-2"><User className="h-4 w-4" /> {user.name}</div>
+                  <div className="mt-1 text-xs text-slate-500">{user.email}</div>
+                  <Button variant="outline" className="mt-3 w-full rounded-xl" onClick={handleLogout}>
+                    <LogOut className="mr-2 h-4 w-4" /> Sair
+                  </Button>
+                </div>
+              </CardContent>
+            </Card>
+          </motion.div>
+
+          <motion.div initial={{ opacity: 0, x: 12 }} animate={{ opacity: 1, x: 0 }} className="space-y-4">
+            <Tabs value={activeTab} onValueChange={setActiveTab} className="space-y-4">
+              <TabsList className="grid w-full grid-cols-2 rounded-2xl">
+                <TabsTrigger value="agenda" className="rounded-2xl">Agenda</TabsTrigger>
+                <TabsTrigger value="calendario" className="rounded-2xl">Calendário mensal</TabsTrigger>
+              </TabsList>
+
+              <TabsContent value="agenda" className="space-y-4">
+                <Card className="rounded-2xl shadow-sm">
+                  <CardContent className="p-4">
+                    <div className="grid gap-3 md:grid-cols-[1fr_220px_220px]">
+                      <div className="relative">
+                        <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                        <Input
+                          className="pl-9"
+                          placeholder="Buscar por título, categoria, descrição ou status"
+                          value={search}
+                          onChange={(e) => setSearch(e.target.value)}
+                        />
+                      </div>
+                      <Input type="date" value={selectedDate} onChange={(e) => setSelectedDate(e.target.value)} />
+                      <Select value={projectFilter} onValueChange={setProjectFilter}>
+                        <SelectTrigger className="rounded-xl">
+                          <SelectValue placeholder="Filtrar obra" />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="
+                    </div>
+                  </CardContent>
+                </Card>
+
+                {Object.keys(grouped).length === 0 ? (
+                  <Card className="rounded-2xl border-dashed shadow-sm">
+                    <CardContent className="flex min-h-[260px] flex-col items-center justify-center gap-3 p-8 text-center">
+                      <CalendarDays className="h-10 w-10 text-slate-400" />
+                      <div>
+                        <p className="text-lg font-semibold text-slate-800">Nenhum item encontrado</p>
+                        <p className="text-sm text-slate-500">Crie um compromisso ou ajuste os filtros.</p>
+                      </div>
+                    </CardContent>
+                  </Card>
+                ) : (
+                  Object.entries(grouped).map(([date, items]) => (
+                    <div key={date} className="space-y-3">
+                      <div className="flex items-center justify-between">
+                        <h2 className="text-lg font-semibold text-slate-900">
+                          {date === "Sem data definida" ? date : formatDate(date)}
+                        </h2>
+                        <Badge variant="secondary" className="rounded-full px-3 py-1">
+                          {items.length} item(ns)
+                        </Badge>
+                      </div>
+
+                      <div className="grid gap-3">
+                        {items.map((event) => (
+                          <motion.div key={event.id} initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }}>
+                            <Card className="rounded-2xl shadow-sm">
+                              <CardContent className="p-5">
+                                <div className="flex flex-col gap-4 xl:flex-row xl:items-start xl:justify-between">
+                                  <div className="space-y-2">
+                                    <div className="flex flex-wrap items-center gap-2">
+                                      <h3 className="text-lg font-semibold text-slate-900">{event.title}</h3>
+                                      {event.category ? <Badge className="rounded-full">{event.category}</Badge> : null}
+                                      <Badge variant="outline" className="rounded-full">{statusLabel(event.status)}</Badge>
+                                      {event.notify ? <Badge variant="secondary" className="rounded-full"><Bell className="mr-1 h-3 w-3" />Lembrete</Badge> : null}
+                                    </div>
+
+                                    <div className="flex flex-wrap gap-4 text-sm text-slate-500">
+                                      <span className="inline-flex items-center gap-1"><CalendarDays className="h-4 w-4" /> {event.date ? formatDate(event.date) : "Sem data"}</span>
+                                      <span className="inline-flex items-center gap-1"><Clock3 className="h-4 w-4" /> {event.time || "Sem horário"}</span>
+                                    </div>
+
+                                    {event.description ? (
+                                      <p className="max-w-3xl text-sm leading-6 text-slate-700">{event.description}</p>
+                                    ) : (
+                                      <p className="text-sm italic text-slate-400">Sem descrição</p>
+                                    )}
+                                  </div>
+
+                                  <div className="flex flex-col gap-2 sm:flex-row xl:flex-col">
+                                    <Select value={event.status} onValueChange={(value) => updateStatus(event.id, value)}>
+                                      <SelectTrigger className="w-[170px] rounded-xl">
+                                        <SelectValue />
+                                      </SelectTrigger>
+                                      <SelectContent>
+                                        <SelectItem value="pendente">Pendente</SelectItem>
+                                        <SelectItem value="em_andamento">Em andamento</SelectItem>
+                                        <SelectItem value="concluida">Concluída</SelectItem>
+                                      </SelectContent>
+                                    </Select>
+
+                                    <Button variant="outline" className="rounded-xl" onClick={() => handleEdit(event)}>
+                                      <Pencil className="mr-2 h-4 w-4" /> Editar
+                                    </Button>
+                                    <Button variant="outline" className="rounded-xl" onClick={() => openDateOnCalendar(event.date)}>
+                                      <CalendarDays className="mr-2 h-4 w-4" /> Ver no calendário
+                                    </Button>
+                                    <Button variant="destructive" className="rounded-xl" onClick={() => handleDelete(event.id)}>
+                                      <Trash2 className="mr-2 h-4 w-4" /> Excluir
+                                    </Button>
+                                  </div>
+                                </div>
+                              </CardContent>
+                            </Card>
+                          </motion.div>
+                        ))}
+                      </div>
+                    </div>
+                  ))
+                )}
+              </TabsContent>
+
+              <TabsContent value="calendario" className="space-y-4">
+                <Card className="rounded-2xl shadow-sm">
+                  <CardContent className="p-4">
+                    <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                      <div>
+                        <h2 className="text-xl font-semibold text-slate-900">
+                          {monthNames[calendarDate.getMonth()]} de {calendarDate.getFullYear()}
+                        </h2>
+                        <p className="text-sm text-slate-500">Clique em um dia para filtrar a agenda e criar itens na data.</p>
+                      </div>
+                      <div className="flex gap-2">
+                        <Button
+                          variant="outline"
+                          className="rounded-xl"
+                          onClick={() => setCalendarDate(new Date(calendarDate.getFullYear(), calendarDate.getMonth() - 1, 1))}
+                        >
+                          <ChevronLeft className="h-4 w-4" />
+                        </Button>
+                        <Button
+                          variant="outline"
+                          className="rounded-xl"
+                          onClick={() => {
+                            setCalendarDate(new Date(now.getFullYear(), now.getMonth(), 1));
+                            setSelectedDate(today);
+                          }}
+                        >
+                          Hoje
+                        </Button>
+                        <Button
+                          variant="outline"
+                          className="rounded-xl"
+                          onClick={() => setCalendarDate(new Date(calendarDate.getFullYear(), calendarDate.getMonth() + 1, 1))}
+                        >
+                          <ChevronRight className="h-4 w-4" />
+                        </Button>
+                      </div>
+                    </div>
+
+                    <div className="mb-3 grid grid-cols-7 gap-2">
+                      {weekDays.map((day) => (
+                        <div key={day} className="px-2 py-3 text-center text-sm font-medium text-slate-500">
+                          {day}
+                        </div>
+                      ))}
+                    </div>
+
+                    <div className="grid grid-cols-7 gap-2">
+                      {monthGrid.map((dateObj, index) => {
+                        if (!dateObj) {
+                          return <div key={`empty-${index}`} className="min-h-[110px] rounded-2xl bg-slate-100/70" />;
+                        }
+
+                        const y = dateObj.getFullYear();
+                        const m = `${dateObj.getMonth() + 1}`.padStart(2, "0");
+                        const d = `${dateObj.getDate()}`.padStart(2, "0");
+                        const dateString = `${y}-${m}-${d}`;
+                        const dayEvents = eventsByDate[dateString] || [];
+                        const isToday = isSameDate(dateString, today);
+                        const isSelected = isSameDate(dateString, selectedDate);
+
+                        return (
+                          <button
+                            type="button"
+                            key={dateString}
+                            onClick={() => {
+                              setSelectedDate(dateString);
+                              setForm((prev) => ({ ...prev, date: dateString }));
+                              setActiveTab("agenda");
+                            }}
+                            className={`min-h-[110px] rounded-2xl border p-2 text-left transition hover:shadow-sm ${
+                              isSelected ? "border-slate-900 bg-slate-100" : "border-slate-200 bg-white"
+                            } ${isToday ? "ring-2 ring-slate-300" : ""}`}
+                          >
+                            <div className="mb-2 flex items-center justify-between">
+                              <span className="text-sm font-semibold text-slate-900">{dateObj.getDate()}</span>
+                              {dayEvents.length > 0 ? (
+                                <Badge className="rounded-full px-2 py-0 text-[10px]">{dayEvents.length}</Badge>
+                              ) : null}
+                            </div>
+
+                            <div className="space-y-1">
+                              {dayEvents.slice(0, 3).map((event) => (
+                                <div key={event.id} className="truncate rounded-lg bg-slate-100 px-2 py-1 text-[11px] text-slate-700">
+                                  {event.time ? `${event.time} · ` : ""}{event.title}
+                                </div>
+                              ))}
+                              {dayEvents.length > 3 ? (
+                                <div className="text-[11px] text-slate-500">+ {dayEvents.length - 3} item(ns)</div>
+                              ) : null}
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </CardContent>
+                </Card>
+              </TabsContent>
+            </Tabs>
+          </motion.div>
+        </div>
+      </div>
+    </div>
+  );
+}
